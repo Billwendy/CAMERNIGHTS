@@ -140,7 +140,20 @@ export default function HomePage() {
     setVenues(uniqueLocal);
 
     const syncedVenues = await fetchMergedVenues(uniqueLocal);
-    setVenues(syncedVenues);
+    const normalizedSynced = Array.isArray(syncedVenues)
+      ? syncedVenues.map((v) => {
+          if (matchesAdminVenue(v) || String(v.id) === '1') {
+            return {
+              ...v,
+              name: isAdminActive ? parsedAdmin?.venueName || v.name : v.name,
+              city: isAdminActive ? adminVenueCity || v.city : v.city,
+              image: adminProfilePic || v.image,
+            };
+          }
+          return v;
+        })
+      : uniqueLocal;
+    setVenues(normalizedSynced);
   }, []);
 
   const loadFavoritesForUser = useCallback(async (userObj) => {

@@ -1,33 +1,28 @@
 'use client';
 
-import React, { useState, useEffect, useCallback, Suspense } from 'react';
-import {
-  MapPin,
-  Navigation,
-  ChevronLeft,
-  ShieldCheck,
-  X,
-  Star,
-  Share2,
-  Check,
-} from 'lucide-react';
+import React, { useState, useEffect, Suspense } from 'react';
+import { MapPin, Navigation, ChevronLeft, ShieldCheck, X, Star } from 'lucide-react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
-import { supabase } from '@/lib/supabaseClient';
 
-const formatXAFPrice = (rawValue) => {
-  if (rawValue === null || rawValue === undefined) return '';
-  const digitsOnly = String(rawValue).replace(/[^0-9]/g, '');
-  if (!digitsOnly) return '';
-  const numericAmount = Number(digitsOnly);
-  if (Number.isNaN(numericAmount)) return '';
-  return `${numericAmount.toLocaleString('en-US')} XAF`;
-};
+function buildUniquePassCode({ bookingId, guestName, tableName, date, time }) {
+  const cleanName = (guestName || 'VIPGUEST')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 10) || 'VIPGUEST';
+  const cleanTable = (tableName || 'TABLE')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 12) || 'TABLE';
+  const cleanDate = (date || 'TODAY').replace(/[^0-9]/g, '') || 'TODAY';
+  const cleanTime = (time || '2200').replace(/[^0-9]/g, '') || '2200';
+  return `${bookingId}-${cleanName}-${cleanTable}-${cleanDate}-${cleanTime}`;
+}
 
 function VenueDetailContent() {
   const params = useParams();
   const router = useRouter();
-  const venueId = params?.id || '1';
+  const venueId = String(params?.id || '1');
 
   const [lang, setLang] = useState('EN');
   const [venue, setVenue] = useState(null);
@@ -42,7 +37,6 @@ function VenueDetailContent() {
   const [reviews, setReviews] = useState([]);
   const [newReviewText, setNewReviewText] = useState('');
   const [newReviewRating, setNewReviewRating] = useState(5);
-  const [copiedLink, setCopiedLink] = useState(false);
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [selectedTable, setSelectedTable] = useState(null);
@@ -50,109 +44,84 @@ function VenueDetailContent() {
   const [bookingDate, setBookingDate] = useState('');
   const [bookingTime, setBookingTime] = useState('22:00');
 
-  const loadVenueData = useCallback(() => {
-    const savedVenues = JSON.parse(localStorage.getItem('camernights_registered_venues') || '[]');
-    let foundVenue = savedVenues.find((v) => String(v.id) === String(venueId)) || null;
+  useEffect(() => {
+    const savedLang = localStorage.getItem('camernights_lang');
+    if (savedLang) setLang(savedLang);
 
-    let adminObj = null;
-    try {
-      adminObj = JSON.parse(localStorage.getItem('camernights_admin_profile') || 'null');
-    } catch {
-      adminObj = null;
+    loadVenueData();
+
+    const handleStorageChange = () => loadVenueData();
+    window.addEventListener('storage', handleStorageChange);
+    return () => window.removeEventListener('storage', handleStorageChange);
+  }, [venueId]);
+
+  const loadVenueData = () => {
+    const savedVenues = localStorage.getItem('camernights_registered_venues');
+    let foundVenue = null;
+    if (savedVenues) {
+      const parsed = JSON.parse(savedVenues);
+      foundVenue = parsed.find((v) => String(v.id) === venueId);
     }
 
-    const isOwnedByCurrentAdmin =
-      adminObj &&
-      (String(adminObj.venueId) === String(venueId) ||
-        (foundVenue &&
-          ((foundVenue.ownerId && String(foundVenue.ownerId) === String(adminObj.id)) ||
-            (foundVenue.ownerEmail &&
-              adminObj.email &&
-              String(foundVenue.ownerEmail).toLowerCase() ===
-                String(adminObj.email).toLowerCase()))));
+    const savedAdmin = localStorage.getItem('camernights_admin_profile');
+    let adminProfilePic = '';
+    if (savedAdmin) {
+      const admin = JSON.parse(savedAdmin);
+      const matchesAdmin =
+        venueId === '1' ||
+        String(admin.venueId) === venueId ||
+        String(admin.id) === venueId ||
+        (foundVenue && admin.venueName && foundVenue.name?.toLowerCase() === admin.venueName.toLowerCase());
 
-    if (!foundVenue && isOwnedByCurrentAdmin) {
-      foundVenue = {
-        id: venueId,
-        ownerId: adminObj.id,
-        ownerEmail: adminObj.email,
-        name: adminObj.venueName || 'NEW VIP VENUE',
-        location: `${adminObj.venueCity || adminObj.city || 'Buea'} Centre, Cameroon`,
-        category: 'CLUBS & NIGHTLIFE',
-        image:
-          adminObj.heroImage ||
-          adminObj.profilePic ||
-          adminObj.image ||
-          'https://images.unsplash.com/photo-1566737236500-c8ac43014a67?auto=format&fit=crop&q=80&w=1000',
-      };
-    } else if (!foundVenue) {
-      foundVenue = {
-        id: venueId,
-        name: 'VIP VENUE',
-        location: 'Cameroon',
-        category: 'CLUBS & NIGHTLIFE',
-        image:
-          'https://images.unsplash.com/photo-1566737236500-c8ac43014a67?auto=format&fit=crop&q=80&w=1000',
-      };
-    }
-
-    const adminImageOverride = isOwnedByCurrentAdmin
-      ? adminObj.heroImage || adminObj.profilePic || adminObj.image || ''
-      : '';
-
-    const normalizedVenue = {
-      ...foundVenue,
-      name:
-        (isOwnedByCurrentAdmin && adminObj?.venueName) || foundVenue.name || 'VIP VENUE',
-      location:
-        foundVenue.location ||
-        (foundVenue.city ? `${foundVenue.city} Centre, Cameroon` : 'Cameroon'),
-      image:
-        adminImageOverride ||
-        foundVenue.image ||
-        'https://images.unsplash.com/photo-1566737236500-c8ac43014a67?auto=format&fit=crop&q=80&w=1000',
-    };
-    setVenue(normalizedVenue);
-
-    const ownerScope =
-      normalizedVenue.ownerId ||
-      normalizedVenue.ownerEmail ||
-      (isOwnedByCurrentAdmin ? adminObj?.id || adminObj?.email : null);
-
-    const readScopedList = (suffix) => {
-      const byVenue = JSON.parse(
-        localStorage.getItem(`camernights_venue_${venueId}_${suffix}`) || 'null'
-      );
-      if (Array.isArray(byVenue)) return byVenue;
-
-      if (ownerScope) {
-        const byOwner = JSON.parse(
-          localStorage.getItem(
-            `camernights_admin_${String(ownerScope).toLowerCase()}_${suffix}`
-          ) || 'null'
-        );
-        if (Array.isArray(byOwner)) return byOwner;
+      if (matchesAdmin) {
+        adminProfilePic = admin.heroImage || admin.profilePic || admin.image || '';
+        if (!foundVenue) foundVenue = {};
+        if (admin.venueName) foundVenue.name = admin.venueName;
+        if (admin.venueCity || admin.city) {
+          foundVenue.location = `${admin.venueCity || admin.city} Centre, Cameroon`;
+        }
       }
+    }
 
-      return [];
-    };
+    if (!foundVenue) {
+      foundVenue = {
+        id: venueId,
+        name: venueId === '1' ? 'LE CHATEAU CLUB' : 'VIP VENUE',
+        location: 'Buea Centre, Cameroon',
+        category: 'CLUBS & NIGHTLIFE',
+        image: 'https://images.unsplash.com/photo-1566737236500-c8ac43014a67?auto=format&fit=crop&q=80&w=1000',
+      };
+    }
 
-    const rawTables = readScopedList('tables');
-    const normalizedTables = rawTables.map((tbl) => ({
-      id: tbl.id,
-      name: tbl.name,
-      price: formatXAFPrice(tbl.price || tbl.minSpend) || '0 XAF',
-      status: tbl.status || 'Available',
-      image: tbl.image || '',
-      desc: tbl.desc || `${tbl.capacity || 'VIP seating'} at ${normalizedVenue.name}`,
-    }));
-    setTables(normalizedTables);
+    foundVenue.image =
+      adminProfilePic ||
+      foundVenue.image ||
+      'https://images.unsplash.com/photo-1566737236500-c8ac43014a67?auto=format&fit=crop&q=80&w=1000';
+    setVenue(foundVenue);
 
-    setDrinks(readScopedList('drinks'));
-    setServices(readScopedList('services'));
-    setGallery(readScopedList('gallery'));
+    // Venue-specific tables only (no cross-venue fallback)
+    const savedTables = JSON.parse(localStorage.getItem(`camernights_tables_${venueId}`) || '[]');
+    setTables(savedTables);
 
-    const rawStaff = readScopedList('staff');
+    // Venue-specific drinks, services, gallery, staff, and events
+    const drinksRaw =
+      venueId === '1'
+        ? localStorage.getItem('camernights_chateau_drinks') || localStorage.getItem(`camernights_drinks_${venueId}`) || '[]'
+        : localStorage.getItem(`camernights_drinks_${venueId}`) || '[]';
+    setDrinks(JSON.parse(drinksRaw));
+
+    const servicesRaw =
+      venueId === '1'
+        ? localStorage.getItem('camernights_chateau_services') ||
+          localStorage.getItem(`camernights_services_${venueId}`) ||
+          '[]'
+        : localStorage.getItem(`camernights_services_${venueId}`) || '[]';
+    setServices(JSON.parse(servicesRaw));
+
+    const savedGallery = localStorage.getItem(`camernights_gallery_${venueId}`) || '[]';
+    setGallery(JSON.parse(savedGallery));
+
+    const rawStaff = JSON.parse(localStorage.getItem(`camernights_staff_${venueId}`) || '[]');
     const normalizedStaff = rawStaff.map((s) => ({
       ...s,
       photo:
@@ -163,88 +132,16 @@ function VenueDetailContent() {
     }));
     setStaff(normalizedStaff);
 
-    setEvents(readScopedList('events'));
+    const savedEvents = localStorage.getItem(`camernights_events_${venueId}`) || '[]';
+    setEvents(JSON.parse(savedEvents));
 
-    const savedReviews = JSON.parse(
-      localStorage.getItem(`camernights_reviews_${venueId}`) || '[]'
-    );
+    const savedReviews = JSON.parse(localStorage.getItem(`camernights_reviews_${venueId}`) || '[]');
     setReviews(savedReviews);
-  }, [venueId]);
-
-  useEffect(() => {
-    const savedLang = localStorage.getItem('camernights_lang');
-    if (savedLang) setLang(savedLang);
-
-    loadVenueData();
-
-    const handleStorageChange = () => {
-      const latestLang = localStorage.getItem('camernights_lang');
-      if (latestLang) setLang(latestLang);
-      loadVenueData();
-    };
-    window.addEventListener('storage', handleStorageChange);
-    return () => window.removeEventListener('storage', handleStorageChange);
-  }, [loadVenueData]);
-
-  const getActiveGuestSession = async () => {
-    let cachedUser = null;
-    try {
-      cachedUser = JSON.parse(localStorage.getItem('camernights_user_profile') || 'null');
-    } catch {
-      cachedUser = null;
-    }
-
-    const { data } = await supabase.auth.getSession();
-    const supaUser = data?.session?.user || null;
-
-    if (supaUser) {
-      return {
-        id: supaUser.id,
-        name:
-          cachedUser?.name ||
-          supaUser.user_metadata?.full_name ||
-          supaUser.email?.split('@')[0] ||
-          'VIP Partygoer',
-        email: supaUser.email || cachedUser?.email || '',
-        isLoggedIn: true,
-      };
-    }
-
-    if (cachedUser && cachedUser.isLoggedIn) {
-      return cachedUser;
-    }
-
-    return null;
   };
 
-  const handleShareVenuePage = async () => {
-    const shareUrl =
-      typeof window !== 'undefined' ? window.location.href : `/venue/${venueId}`;
-    const shareTitle = `${venue?.name || 'VIP Venue'} — CAMERNIGHTS`;
-
-    if (typeof navigator !== 'undefined' && navigator.share) {
-      try {
-        await navigator.share({ title: shareTitle, url: shareUrl });
-        return;
-      } catch {
-        // Fall back to clipboard copy
-      }
-    }
-
-    try {
-      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(shareUrl);
-      }
-      setCopiedLink(true);
-      setTimeout(() => setCopiedLink(false), 2000);
-    } catch {
-      setCopiedLink(false);
-    }
-  };
-
-  const handleOpenBooking = async (tableObj) => {
-    const activeGuest = await getActiveGuestSession();
-    if (!activeGuest) {
+  const handleOpenBooking = (tableName, tablePrice) => {
+    const userProfile = localStorage.getItem('camernights_user_profile');
+    if (!userProfile) {
       alert(
         lang === 'EN'
           ? 'Please log in or sign up before reserving VIP tables!'
@@ -253,82 +150,60 @@ function VenueDetailContent() {
       router.push('/auth?role=user');
       return;
     }
-    setSelectedTable({
-      name: tableObj.name,
-      price: tableObj.price,
-      image: tableObj.image || '',
-      desc: tableObj.desc || '',
-    });
+    setSelectedTable({ name: tableName, price: tablePrice });
     setIsModalOpen(true);
   };
 
-  const handleConfirmReservation = async (e) => {
+  const handleConfirmReservation = (e) => {
     e.preventDefault();
-    const activeGuest = await getActiveGuestSession();
-    if (!activeGuest) {
-      setIsModalOpen(false);
-      router.push('/auth?role=user');
-      return;
-    }
-
-    let adminObj = null;
-    try {
-      adminObj = JSON.parse(localStorage.getItem('camernights_admin_profile') || 'null');
-    } catch {
-      adminObj = null;
-    }
+    const userProfile = JSON.parse(localStorage.getItem('camernights_user_profile') || '{}');
+    const guestName = userProfile.fullName || userProfile.name || 'VIP Partygoer';
+    const userEmail = userProfile.email || '';
+    const bookingId = `RES-${Math.floor(1000 + Math.random() * 9000)}`;
+    const chosenDate = bookingDate || 'Today';
+    const chosenTime = bookingTime || '22:00';
+    const passCode = buildUniquePassCode({
+      bookingId,
+      guestName,
+      tableName: selectedTable.name,
+      date: chosenDate,
+      time: chosenTime,
+    });
 
     const newBooking = {
-      id: `RES-${Math.floor(1000 + Math.random() * 9000)}`,
-      userId: activeGuest.id || '',
-      userEmail: activeGuest.email || '',
-      userName: activeGuest.name || activeGuest.email || 'VIP Partygoer',
-      venueId: venue.id,
+      id: bookingId,
+      passCode,
+      userEmail,
+      userName: guestName,
+      venueId,
       venueName: venue.name,
       venueCity: venue.location,
-      managerContact: venue.contactPhone || adminObj?.contactPhone || '+237676345078',
       tableType: selectedTable.name,
+      tableName: selectedTable.name,
       guests: guestCount,
-      date: bookingDate || new Date().toISOString().split('T')[0],
-      time: bookingTime,
+      date: chosenDate,
+      time: chosenTime,
       price: selectedTable.price,
       status: 'Pending',
       createdAt: new Date().toISOString(),
     };
 
-    if (activeGuest.email) {
-      const userKey = `camernights_user_bookings_${activeGuest.email.toLowerCase()}`;
-      const existingPersonal = JSON.parse(localStorage.getItem(userKey) || '[]');
-      localStorage.setItem(userKey, JSON.stringify([newBooking, ...existingPersonal]));
-    }
-    const existingGeneralUserBookings = JSON.parse(
-      localStorage.getItem('camernights_user_bookings') || '[]'
-    );
-    localStorage.setItem(
-      'camernights_user_bookings',
-      JSON.stringify([newBooking, ...existingGeneralUserBookings])
-    );
+    const existingBookings = JSON.parse(localStorage.getItem('camernights_admin_bookings') || '[]');
+    const updatedBookings = [newBooking, ...existingBookings];
+    localStorage.setItem('camernights_admin_bookings', JSON.stringify(updatedBookings));
 
-    const managerScope =
-      venue.ownerId ||
-      venue.ownerEmail ||
-      (adminObj &&
-        (String(adminObj.venueId) === String(venue.id) ||
-          adminObj.venueName?.toLowerCase() === venue.name?.toLowerCase())
-        ? adminObj.id || adminObj.email
-        : null);
-
-    if (managerScope) {
-      const adminBookingsKey = `camernights_admin_${String(managerScope).toLowerCase()}_bookings`;
-      const existingAdminBookings = JSON.parse(localStorage.getItem(adminBookingsKey) || '[]');
-      localStorage.setItem(
-        adminBookingsKey,
-        JSON.stringify([newBooking, ...existingAdminBookings])
-      );
+    if (userEmail) {
+      const userKey = userEmail.toLowerCase();
+      const userBookingsKey = `camernights_user_bookings_${userKey}`;
+      const existingUserBookings = JSON.parse(localStorage.getItem(userBookingsKey) || '[]');
+      localStorage.setItem(userBookingsKey, JSON.stringify([newBooking, ...existingUserBookings]));
+    } else {
+      const fallbackUserBookings = JSON.parse(localStorage.getItem('camernights_user_bookings') || '[]');
+      localStorage.setItem('camernights_user_bookings', JSON.stringify([newBooking, ...fallbackUserBookings]));
     }
 
     window.dispatchEvent(new Event('camernights_new_booking'));
-    window.dispatchEvent(new Event('camernights_booking_updated'));
+    window.dispatchEvent(new Event('storage'));
 
     setIsModalOpen(false);
     alert(
@@ -339,16 +214,15 @@ function VenueDetailContent() {
     router.push('/bookings');
   };
 
-  const handleAddReview = async (e) => {
+  const handleAddReview = (e) => {
     e.preventDefault();
     if (!newReviewText.trim()) return;
-
-    const activeGuest = await getActiveGuestSession();
+    const userProfile = JSON.parse(localStorage.getItem('camernights_user_profile') || '{}');
     const newReview = {
       id: Date.now(),
-      author: activeGuest?.name || activeGuest?.email || 'Verified Partygoer',
+      author: userProfile.fullName || userProfile.name || userProfile.email || 'Anonymous Partygoer',
       rating: Number(newReviewRating),
-      comment: newReviewText.trim(),
+      comment: newReviewText,
       date: new Date().toISOString().split('T')[0],
     };
     const updatedReviews = [newReview, ...reviews];
@@ -361,9 +235,7 @@ function VenueDetailContent() {
   if (!venue) return null;
 
   const averageRating =
-    reviews.length > 0
-      ? (reviews.reduce((acc, r) => acc + r.rating, 0) / reviews.length).toFixed(1)
-      : '0.0';
+    reviews.length > 0 ? (reviews.reduce((acc, r) => acc + r.rating, 0) / reviews.length).toFixed(1) : '5.0';
 
   const t = {
     EN: {
@@ -371,9 +243,8 @@ function VenueDetailContent() {
       tablesHeader: 'VVIP TABLES & BOOTHS',
       minSpend: 'Minimum Spend',
       reserveBtn: 'Book Table',
+      noTables: 'No VIP tables have been added for this venue yet.',
       gps: 'GPS Directions',
-      share: 'Share Club',
-      copied: 'Link Copied',
       menuTab: 'Bottle Menu',
       servicesTab: 'Special Services',
       galleryTab: 'Photo Gallery',
@@ -390,9 +261,8 @@ function VenueDetailContent() {
       tablesHeader: 'TABLES & SALONS VVIP',
       minSpend: 'Consommation Minimum',
       reserveBtn: 'Réserver',
+      noTables: 'Aucune table VIP ajoutée pour ce lieu pour le moment.',
       gps: 'Itinéraire GPS',
-      share: 'Partager',
-      copied: 'Lien Copié',
       menuTab: 'Menu Bouteilles',
       servicesTab: 'Services Spéciaux',
       galleryTab: 'Galerie Photo',
@@ -448,9 +318,7 @@ function VenueDetailContent() {
       <main className="max-w-4xl mx-auto px-4 pt-6 space-y-6">
         <div className="flex gap-3">
           <a
-            href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
-              venue.name + ' ' + venue.location
-            )}`}
+            href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(venue.name + ' ' + venue.location)}`}
             target="_blank"
             rel="noopener noreferrer"
             className="flex-1 bg-[#181B26] border border-[#282E3E] hover:border-[#E5B800] text-white font-bold text-xs py-3.5 px-4 rounded-2xl flex items-center justify-center gap-2 transition shadow-xl"
@@ -458,72 +326,50 @@ function VenueDetailContent() {
             <Navigation size={15} className="text-[#E5B800]" />
             <span>{t.gps}</span>
           </a>
-          <button
-            type="button"
-            onClick={handleShareVenuePage}
-            className="bg-[#181B26] border border-[#282E3E] hover:border-[#E5B800] text-white font-bold text-xs py-3.5 px-4 rounded-2xl flex items-center justify-center gap-2 transition shadow-xl"
-          >
-            {copiedLink ? (
-              <>
-                <Check size={15} className="text-[#E5B800]" />
-                <span className="text-[#E5B800]">{t.copied}</span>
-              </>
-            ) : (
-              <>
-                <Share2 size={15} className="text-[#E5B800]" />
-                <span>{t.share}</span>
-              </>
-            )}
-          </button>
         </div>
 
         <div className="bg-[#181B26] p-1.5 rounded-2xl border border-[#282E3E] grid grid-cols-2 sm:grid-cols-5 gap-1 text-center">
           <button
+            type="button"
             onClick={() => setActiveTab('menu')}
             className={`py-2.5 rounded-xl text-[11px] font-black tracking-wider transition ${
-              activeTab === 'menu'
-                ? 'bg-[#E5B800] text-[#12141C] shadow-md'
-                : 'text-[#828B9E] hover:text-white'
+              activeTab === 'menu' ? 'bg-[#E5B800] text-[#12141C] shadow-md' : 'text-[#828B9E] hover:text-white'
             }`}
           >
             {t.menuTab}
           </button>
           <button
+            type="button"
             onClick={() => setActiveTab('services')}
             className={`py-2.5 rounded-xl text-[11px] font-black tracking-wider transition ${
-              activeTab === 'services'
-                ? 'bg-[#E5B800] text-[#12141C] shadow-md'
-                : 'text-[#828B9E] hover:text-white'
+              activeTab === 'services' ? 'bg-[#E5B800] text-[#12141C] shadow-md' : 'text-[#828B9E] hover:text-white'
             }`}
           >
             {t.servicesTab}
           </button>
           <button
+            type="button"
             onClick={() => setActiveTab('gallery')}
             className={`py-2.5 rounded-xl text-[11px] font-black tracking-wider transition ${
-              activeTab === 'gallery'
-                ? 'bg-[#E5B800] text-[#12141C] shadow-md'
-                : 'text-[#828B9E] hover:text-white'
+              activeTab === 'gallery' ? 'bg-[#E5B800] text-[#12141C] shadow-md' : 'text-[#828B9E] hover:text-white'
             }`}
           >
             {t.galleryTab} ({gallery.length})
           </button>
           <button
+            type="button"
             onClick={() => setActiveTab('staff')}
             className={`py-2.5 rounded-xl text-[11px] font-black tracking-wider transition ${
-              activeTab === 'staff'
-                ? 'bg-[#E5B800] text-[#12141C] shadow-md'
-                : 'text-[#828B9E] hover:text-white'
+              activeTab === 'staff' ? 'bg-[#E5B800] text-[#12141C] shadow-md' : 'text-[#828B9E] hover:text-white'
             }`}
           >
             {t.staffTab} ({staff.length})
           </button>
           <button
+            type="button"
             onClick={() => setActiveTab('events')}
             className={`py-2.5 rounded-xl text-[11px] font-black tracking-wider transition ${
-              activeTab === 'events'
-                ? 'bg-[#E5B800] text-[#12141C] shadow-md'
-                : 'text-[#828B9E] hover:text-white'
+              activeTab === 'events' ? 'bg-[#E5B800] text-[#12141C] shadow-md' : 'text-[#828B9E] hover:text-white'
             }`}
           >
             {t.eventsTab} ({events.length})
@@ -533,9 +379,7 @@ function VenueDetailContent() {
         {activeTab === 'menu' && (
           <div className="space-y-6">
             <div className="space-y-4">
-              <h2 className="text-xs font-serif font-black text-[#E5B800] tracking-widest uppercase">
-                {t.tablesHeader} ({tables.length})
-              </h2>
+              <h2 className="text-xs font-serif font-black text-[#E5B800] tracking-widest uppercase">{t.tablesHeader}</h2>
               {tables.length > 0 ? (
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                   {tables.map((tbl, idx) => (
@@ -544,36 +388,17 @@ function VenueDetailContent() {
                       className="bg-[#181B26] border border-[#282E3E] rounded-3xl p-5 space-y-4 shadow-xl flex flex-col justify-between"
                     >
                       <div>
-                        {tbl.image && (
-                          <img
-                            src={tbl.image}
-                            alt={tbl.name}
-                            className="w-full h-32 rounded-2xl object-cover mb-3 border border-[#282E3E]"
-                          />
-                        )}
-                        <div className="flex items-center justify-between gap-2">
-                          <h3 className="text-sm font-serif font-black text-white">{tbl.name}</h3>
-                          <span
-                            className={`text-[9px] font-black px-2 py-0.5 rounded-full uppercase ${
-                              tbl.status === 'Reserved'
-                                ? 'bg-rose-500/20 text-rose-400'
-                                : 'bg-emerald-500/20 text-emerald-400'
-                            }`}
-                          >
-                            {tbl.status || 'Available'}
-                          </span>
-                        </div>
+                        <h3 className="text-sm font-serif font-black text-white">{tbl.name}</h3>
                         <p className="text-[10px] text-[#828B9E] mt-1">{tbl.desc}</p>
                       </div>
                       <div className="pt-2 border-t border-[#282E3E] flex items-center justify-between">
                         <div>
-                          <span className="text-[9px] uppercase text-[#828B9E] block">
-                            {t.minSpend}
-                          </span>
+                          <span className="text-[9px] uppercase text-[#828B9E] block">{t.minSpend}</span>
                           <span className="text-sm font-black text-[#E5B800]">{tbl.price}</span>
                         </div>
                         <button
-                          onClick={() => handleOpenBooking(tbl)}
+                          type="button"
+                          onClick={() => handleOpenBooking(tbl.name, tbl.price)}
                           className="bg-[#E5B800] hover:bg-[#d4a800] text-[#12141C] font-black text-xs px-4 py-2.5 rounded-xl uppercase tracking-wider transition shadow-lg"
                         >
                           {t.reserveBtn}
@@ -583,9 +408,9 @@ function VenueDetailContent() {
                   ))}
                 </div>
               ) : (
-                <p className="text-xs text-[#828B9E] text-center py-6 bg-[#181B26] border border-[#282E3E] rounded-2xl">
-                  No tables published for this venue yet.
-                </p>
+                <div className="bg-[#181B26] border border-[#282E3E] rounded-3xl p-6 text-center">
+                  <p className="text-xs text-[#828B9E]">{t.noTables}</p>
+                </div>
               )}
             </div>
 
@@ -602,11 +427,7 @@ function VenueDetailContent() {
                     >
                       <div className="flex items-center gap-3">
                         {d.image || d.photoUrl ? (
-                          <img
-                            src={d.image || d.photoUrl}
-                            alt="Bottle"
-                            className="w-12 h-12 rounded-xl object-cover"
-                          />
+                          <img src={d.image || d.photoUrl} alt="Bottle" className="w-12 h-12 rounded-xl object-cover" />
                         ) : (
                           <div className="w-12 h-12 rounded-xl bg-[#12141C] flex items-center justify-center font-bold text-xs text-[#E5B800]">
                             🍾
@@ -617,16 +438,12 @@ function VenueDetailContent() {
                           <span className="text-[10px] text-[#828B9E] uppercase">{d.category}</span>
                         </div>
                       </div>
-                      <span className="text-xs font-black text-[#E5B800]">
-                        {formatXAFPrice(d.price) || d.price}
-                      </span>
+                      <span className="text-xs font-black text-[#E5B800]">{d.price}</span>
                     </div>
                   ))}
                 </div>
               ) : (
-                <p className="text-xs text-[#828B9E] text-center py-8">
-                  No bottles published for this venue yet.
-                </p>
+                <p className="text-xs text-[#828B9E] text-center py-6">No bottles or drinks published yet.</p>
               )}
             </div>
           </div>
@@ -648,16 +465,12 @@ function VenueDetailContent() {
                       <h3 className="text-xs font-bold text-white">{s.name}</h3>
                       <p className="text-[10px] text-[#828B9E] mt-0.5">{s.description}</p>
                     </div>
-                    <span className="text-xs font-black text-[#E5B800]">
-                      {formatXAFPrice(s.price) || s.price}
-                    </span>
+                    <span className="text-xs font-black text-[#E5B800]">{s.price}</span>
                   </div>
                 ))}
               </div>
             ) : (
-              <p className="text-xs text-[#828B9E] text-center py-12">
-                No special services published for this venue yet.
-              </p>
+              <p className="text-xs text-[#828B9E] text-center py-12">No special services added yet.</p>
             )}
           </div>
         )}
@@ -675,16 +488,12 @@ function VenueDetailContent() {
                     className="bg-[#181B26] border border-[#282E3E] rounded-2xl overflow-hidden shadow-lg"
                   >
                     <img src={g.url} alt="Gallery" className="w-full h-32 object-cover" />
-                    {g.caption && (
-                      <p className="text-[10px] p-2 text-white truncate font-bold">{g.caption}</p>
-                    )}
+                    {g.caption && <p className="text-[10px] p-2 text-white truncate font-bold">{g.caption}</p>}
                   </div>
                 ))}
               </div>
             ) : (
-              <p className="text-xs text-[#828B9E] text-center py-16">
-                No gallery photos uploaded for this venue yet.
-              </p>
+              <p className="text-xs text-[#828B9E] text-center py-16">No gallery photos uploaded yet.</p>
             )}
           </div>
         )}
@@ -714,9 +523,7 @@ function VenueDetailContent() {
                 ))}
               </div>
             ) : (
-              <p className="text-xs text-[#828B9E] text-center py-16">
-                No staff members added for this venue yet.
-              </p>
+              <p className="text-xs text-[#828B9E] text-center py-16">No staff members added yet.</p>
             )}
           </div>
         )}
@@ -735,26 +542,21 @@ function VenueDetailContent() {
                   >
                     <div className="flex justify-between items-start">
                       <h3 className="text-xs font-bold text-white">{ev.title}</h3>
-                      <span className="text-xs font-black text-[#E5B800]">
-                        {formatXAFPrice(ev.price) || ev.price}
-                      </span>
+                      <span className="text-xs font-black text-[#E5B800]">{ev.price}</span>
                     </div>
                     <p className="text-[10px] text-[#828B9E]">
                       📅 Date: <span className="text-white font-semibold">{ev.date}</span>
                     </p>
                     {ev.dj && (
                       <p className="text-[10px] text-[#828B9E]">
-                        🎤 DJ / Artist:{' '}
-                        <span className="text-[#E5B800] font-bold">{ev.dj}</span>
+                        🎤 DJ / Artist: <span className="text-[#E5B800] font-bold">{ev.dj}</span>
                       </p>
                     )}
                   </div>
                 ))}
               </div>
             ) : (
-              <p className="text-xs text-[#828B9E] text-center py-16">
-                No events added for this venue yet.
-              </p>
+              <p className="text-xs text-[#828B9E] text-center py-16">No events added yet.</p>
             )}
           </div>
         )}
@@ -765,41 +567,32 @@ function VenueDetailContent() {
               <h2 className="text-xs font-serif font-black text-[#E5B800] tracking-widest uppercase">
                 {t.reviewsHeader}
               </h2>
-              <p className="text-[10px] text-[#828B9E] mt-0.5">
-                Real feedback from verified Cameroonian partygoers
-              </p>
+              <p className="text-[10px] text-[#828B9E] mt-0.5">Real feedback from verified Cameroonian partygoers</p>
             </div>
             <div className="flex items-center gap-1.5 bg-[#12141C] px-3 py-1.5 rounded-xl border border-[#282E3E]">
               <Star size={14} className="text-[#E5B800] fill-[#E5B800]" />
-              <span className="text-xs font-black text-white">{averageRating} / 5.0</span>
+              <span className="text-xs font-black text-white">
+                {averageRating} / 5.0
+              </span>
             </div>
           </div>
 
-          {reviews.length > 0 ? (
-            <div className="space-y-3">
-              {reviews.map((rev) => (
-                <div
-                  key={rev.id}
-                  className="bg-[#12141C] border border-[#282E3E] rounded-2xl p-4 space-y-2"
-                >
-                  <div className="flex justify-between items-center">
-                    <span className="text-xs font-black text-white">{rev.author}</span>
-                    <div className="flex items-center gap-1">
-                      {[...Array(rev.rating)].map((_, i) => (
-                        <Star key={i} size={10} className="text-[#E5B800] fill-[#E5B800]" />
-                      ))}
-                      <span className="text-[10px] text-[#828B9E] ml-2">{rev.date}</span>
-                    </div>
+          <div className="space-y-3">
+            {reviews.map((rev) => (
+              <div key={rev.id} className="bg-[#12141C] border border-[#282E3E] rounded-2xl p-4 space-y-2">
+                <div className="flex justify-between items-center">
+                  <span className="text-xs font-black text-white">{rev.author}</span>
+                  <div className="flex items-center gap-1">
+                    {[...Array(rev.rating)].map((_, i) => (
+                      <Star key={i} size={10} className="text-[#E5B800] fill-[#E5B800]" />
+                    ))}
+                    <span className="text-[10px] text-[#828B9E] ml-2">{rev.date}</span>
                   </div>
-                  <p className="text-xs text-[#9DA4B4]">{rev.comment}</p>
                 </div>
-              ))}
-            </div>
-          ) : (
-            <p className="text-xs text-[#828B9E] text-center py-4">
-              No reviews yet. Be the first to share your experience!
-            </p>
-          )}
+                <p className="text-xs text-[#9DA4B4]">{rev.comment}</p>
+              </div>
+            ))}
+          </div>
 
           <form onSubmit={handleAddReview} className="space-y-3 pt-4 border-t border-[#282E3E] text-xs">
             <h3 className="font-serif font-black text-white text-xs">{t.writeReview}</h3>
@@ -838,37 +631,22 @@ function VenueDetailContent() {
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-[#181B26] border border-[#282E3E] rounded-3xl p-6 w-full max-w-sm space-y-4 shadow-2xl">
             <div className="flex justify-between items-center border-b border-[#282E3E] pb-3">
-              <span className="text-[10px] text-[#E5B800] uppercase font-bold">
-                VVIP Table Booking
-              </span>
+              <span className="text-[10px] text-[#E5B800] uppercase font-bold">VVIP Table Booking</span>
               <button
+                type="button"
                 onClick={() => setIsModalOpen(false)}
                 className="text-[#828B9E] hover:text-white"
               >
                 <X size={18} />
               </button>
             </div>
-            {selectedTable.image && (
-              <img
-                src={selectedTable.image}
-                alt={selectedTable.name}
-                className="w-full h-28 rounded-2xl object-cover border border-[#282E3E]"
-              />
-            )}
             <div className="flex justify-between items-center">
-              <div>
-                <h3 className="text-base font-serif font-black text-white">{selectedTable.name}</h3>
-                {selectedTable.desc && (
-                  <p className="text-[10px] text-[#828B9E]">{selectedTable.desc}</p>
-                )}
-              </div>
+              <h3 className="text-base font-serif font-black text-white">{selectedTable.name}</h3>
               <span className="text-base font-black text-[#E5B800]">{selectedTable.price}</span>
             </div>
             <form onSubmit={handleConfirmReservation} className="space-y-3 text-xs">
               <div>
-                <label className="text-[10px] font-bold text-[#828B9E] uppercase block mb-1">
-                  Guests
-                </label>
+                <label className="text-[10px] font-bold text-[#828B9E] uppercase block mb-1">Guests</label>
                 <select
                   value={guestCount}
                   onChange={(e) => setGuestCount(e.target.value)}
@@ -881,9 +659,7 @@ function VenueDetailContent() {
               </div>
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="text-[10px] font-bold text-[#828B9E] uppercase block mb-1">
-                    Date
-                  </label>
+                  <label className="text-[10px] font-bold text-[#828B9E] uppercase block mb-1">Date</label>
                   <input
                     type="date"
                     required
@@ -893,9 +669,7 @@ function VenueDetailContent() {
                   />
                 </div>
                 <div>
-                  <label className="text-[10px] font-bold text-[#828B9E] uppercase block mb-1">
-                    Time
-                  </label>
+                  <label className="text-[10px] font-bold text-[#828B9E] uppercase block mb-1">Time</label>
                   <input
                     type="time"
                     required
@@ -906,9 +680,7 @@ function VenueDetailContent() {
                 </div>
               </div>
               <div className="pt-2 border-t border-[#282E3E] flex justify-between items-center">
-                <span className="text-[9px] uppercase text-[#828B9E] font-bold">
-                  Minimum Spend:
-                </span>
+                <span className="text-[9px] uppercase text-[#828B9E] font-bold">Minimum Spend:</span>
                 <span className="text-base font-black text-[#E5B800]">{selectedTable.price}</span>
               </div>
               <button
