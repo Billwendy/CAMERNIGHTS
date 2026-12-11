@@ -4,63 +4,100 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { Phone, ArrowLeft, AlertCircle, MessageCircle } from 'lucide-react';
 import Link from 'next/link';
 import { supabase } from '@/lib/supabaseClient';
+import {
+  formatXAFPrice,
+  fetchMergedReservations,
+} from '@/lib/camernightsSync';
 
 export default function BookingsPage() {
   const [bookings, setBookings] = useState([]);
   const [lang, setLang] = useState('EN');
 
-  const syncUserBookings = useCallback(async () => {
+  const loadUserBookings = useCallback(async () => {
     const updatedLang = localStorage.getItem('camernights_lang');
     if (updatedLang) setLang(updatedLang);
 
-    let cachedUser = null;
-    try {
-      cachedUser = JSON.parse(localStorage.getItem('camernights_user_profile') || 'null');
-    } catch {
-      cachedUser = null;
-    }
+    const rawUser = localStorage.getItem('camernights_user_profile');
+    const parsedUser = rawUser ? JSON.parse(rawUser) : null;
+    const userEmail =
+      parsedUser && parsedUser.isLoggedIn && parsedUser.email
+        ? String(parsedUser.email).trim().toLowerCase()
+        : '';
 
-    const { data } = await supabase.auth.getSession();
-    const email = (data?.session?.user?.email || cachedUser?.email || '').toLowerCase();
+    const userScopedBookings = userEmail
+      ? JSON.parse(localStorage.getItem(`camernights_user_bookings_${userEmail}`) || '[]')
+      : [];
+    const adminCacheBookings = JSON.parse(
+      localStorage.getItem('camernights_admin_bookings') || '[]'
+    );
 
-    if (email) {
-      const perUserKey = `camernights_user_bookings_${email}`;
-      const personalSaved = JSON.parse(localStorage.getItem(perUserKey) || '[]');
-      setBookings(personalSaved);
-      return;
-    }
+    const localCandidates = userEmail
+      ? [
+          ...userScopedBookings,
+          ...adminCacheBookings.filter(
+            (b) => (b.userEmail || '').trim().toLowerCase() === userEmail
+          ),
+        ]
+      : [...userScopedBookings, ...adminCacheBookings];
 
-    const saved = localStorage.getItem('camernights_user_bookings');
-    setBookings(saved ? JSON.parse(saved) : []);
+    const merged = await fetchMergedReservations(
+      localCandidates,
+      userEmail ? { userEmail } : {}
+    );
+
+    const filtered = userEmail
+      ? merged.filter(
+          (b) =>
+            !b.userEmail ||
+            String(b.userEmail).trim().toLowerCase() === userEmail
+        )
+      : merged;
+
+    setBookings(filtered);
   }, []);
 
   useEffect(() => {
-    syncUserBookings();
+    loadUserBookings();
 
-    const handleStorageChange = () => syncUserBookings();
-    window.addEventListener('storage', handleStorageChange);
-    window.addEventListener('camernights_booking_updated', handleStorageChange);
-    window.addEventListener('camernights_new_booking', handleStorageChange);
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        loadUserBookings();
+      }
+    };
 
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange(() => {
-      syncUserBookings();
-    });
+    window.addEventListener('storage', loadUserBookings);
+    window.addEventListener('camernights_booking_updated', loadUserBookings);
+    window.addEventListener('camernights_new_booking', loadUserBookings);
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+
+    const channel = supabase
+      .channel('reservations-live-feed')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'reservations' },
+        () => {
+          loadUserBookings();
+        }
+      )
+      .subscribe();
 
     return () => {
-      window.removeEventListener('storage', handleStorageChange);
-      window.removeEventListener('camernights_booking_updated', handleStorageChange);
-      window.removeEventListener('camernights_new_booking', handleStorageChange);
-      subscription.unsubscribe();
+      window.removeEventListener('storage', loadUserBookings);
+      window.removeEventListener('camernights_booking_updated', loadUserBookings);
+      window.removeEventListener('camernights_new_booking', loadUserBookings);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      supabase.removeChannel(channel);
     };
-  }, [syncUserBookings]);
+  }, [loadUserBookings]);
 
   const t = {
     EN: {
       title: 'MY RESERVATIONS',
       subtitle: 'Live VIP Table Status',
       confirmed: 'CONFIRMED BY CLUB',
+      checkedIn: 'CHECKED IN',
       declined: 'DECLINED BY CLUB',
       pending: 'AWAITING APPROVAL',
       contactHost: 'Contact Host',
@@ -73,6 +110,7 @@ export default function BookingsPage() {
       title: 'MES RÉSERVATIONS',
       subtitle: 'Statut des Tables VIP en Direct',
       confirmed: 'CONFIRMÉ PAR LE CLUB',
+      checkedIn: 'ENREGISTRÉ',
       declined: 'REFUSÉ PAR LE CLUB',
       pending: 'EN ATTENTE D’APPROBATION',
       contactHost: 'Contacter l’Hôte',
@@ -83,22 +121,47 @@ export default function BookingsPage() {
     },
   }[lang];
 
+  const getStatusLabel = (status) => {
+    const normalized = String(status || '').toUpperCase();
+    if (normalized === 'CONFIRMED' || normalized === 'APPROVED') return t.confirmed;
+    if (normalized === 'CHECKED IN') return t.checkedIn;
+    if (normalized === 'DECLINED' || normalized === 'CANCELLED') return t.declined;
+    return t.pending;
+  };
+
+  const getStatusClasses = (status) => {
+    const normalized = String(status || '').toUpperCase();
+    if (normalized === 'CONFIRMED' || normalized === 'APPROVED') {
+      return 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30';
+    }
+    if (normalized === 'CHECKED IN') {
+      return 'bg-purple-500/10 text-purple-400 border-purple-500/30';
+    }
+    if (normalized === 'DECLINED' || normalized === 'CANCELLED') {
+      return 'bg-rose-500/10 text-rose-400 border-rose-500/30';
+    }
+    return 'bg-amber-500/10 text-amber-400 border-amber-500/30';
+  };
+
   const handleShareWhatsAppReceipt = (item) => {
+    const formattedSpend = formatXAFPrice(item.price) || item.price || '0 XAF';
+    const passRef = item.passCode || item.id;
     const message = encodeURIComponent(
       `🎉 *CAMERNIGHTS VIP ENTRY PASS*\n` +
         `-----------------------------------\n` +
         `📌 *Booking ID:* ${item.id}\n` +
+        `🎫 *Pass Code:* ${passRef}\n` +
         `🏢 *Venue:* ${item.venueName} (${item.venueCity})\n` +
         `🛋️ *Table:* ${item.tableType}\n` +
         `👥 *Guests:* ${item.guests}\n` +
         `📅 *Date:* ${item.date}\n` +
         `⏰ *Time:* ${item.time}\n` +
-        `💰 *Minimum Spend:* ${item.price}\n` +
-        `STATUS: *${String(item.status || 'PENDING').toUpperCase()}*\n` +
+        `💰 *Minimum Spend:* ${formattedSpend}\n` +
+        `STATUS: *${getStatusLabel(item.status)}*\n` +
         `-----------------------------------\n` +
         `Show this digital pass to the VIP entrance host.`
     );
-    const phone = (item.managerContact || '+237676345078').replace(/[^0-9]/g, '');
+    const phone = (item.managerContact || '+237670000001').replace(/[^0-9]/g, '');
     window.open(`https://wa.me/${phone}?text=${message}`, '_blank');
   };
 
@@ -125,14 +188,7 @@ export default function BookingsPage() {
       <main className="px-5 pt-6 max-w-2xl mx-auto space-y-4">
         {bookings.length > 0 ? (
           bookings.map((item) => {
-            const normalizedStatus = String(item.status || 'Pending').toUpperCase();
-            const isConfirmed =
-              normalizedStatus === 'CONFIRMED' ||
-              normalizedStatus === 'APPROVED' ||
-              normalizedStatus === 'CHECKED IN';
-            const isDeclined =
-              normalizedStatus === 'DECLINED' || normalizedStatus === 'CANCELLED';
-
+            const formattedPrice = formatXAFPrice(item.price) || item.price;
             return (
               <div
                 key={item.id}
@@ -143,21 +199,11 @@ export default function BookingsPage() {
                     ID: <strong className="text-[#F5F5F7]">{item.id}</strong>
                   </span>
                   <span
-                    className={`text-[10px] font-bold px-3 py-1 rounded-full border ${
-                      isConfirmed
-                        ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
-                        : isDeclined
-                          ? 'bg-rose-500/10 text-rose-400 border-rose-500/30'
-                          : 'bg-amber-500/10 text-amber-400 border-amber-500/30'
-                    }`}
+                    className={`text-[10px] font-bold px-3 py-1 rounded-full border ${getStatusClasses(
+                      item.status
+                    )}`}
                   >
-                    {isConfirmed
-                      ? normalizedStatus === 'CHECKED IN'
-                        ? 'CHECKED IN'
-                        : t.confirmed
-                      : isDeclined
-                        ? t.declined
-                        : t.pending}
+                    {getStatusLabel(item.status)}
                   </span>
                 </div>
 
@@ -166,14 +212,19 @@ export default function BookingsPage() {
                   <p className="text-xs text-[#8E8E93] mt-0.5">
                     {item.tableType} • {item.date} @ {item.time}
                   </p>
+                  {formattedPrice && (
+                    <p className="text-xs font-bold text-[#D4AF37] mt-1">{formattedPrice}</p>
+                  )}
+                  {item.passCode && (
+                    <p className="text-[10px] font-mono text-[#D4AF37] mt-1 break-all">
+                      Pass: {item.passCode}
+                    </p>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2">
                   <a
-                    href={`https://wa.me/${(item.managerContact || '237676345078').replace(
-                      /[^0-9]/g,
-                      ''
-                    )}`}
+                    href={`https://wa.me/${(item.managerContact || '').replace(/[^0-9]/g, '')}`}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="bg-[#2C2C35] hover:bg-[#383842] transition text-xs font-bold py-2.5 rounded-xl flex items-center justify-center gap-2 text-white"
@@ -183,6 +234,7 @@ export default function BookingsPage() {
                   </a>
 
                   <button
+                    type="button"
                     onClick={() => handleShareWhatsAppReceipt(item)}
                     className="bg-[#25D366]/20 border border-[#25D366]/40 hover:bg-[#25D366]/30 transition text-[#25D366] text-xs font-bold py-2.5 rounded-xl flex items-center justify-center gap-2"
                   >
