@@ -4,6 +4,12 @@ import React, { useState, useEffect, Suspense } from 'react';
 import { MapPin, Navigation, ChevronLeft, ShieldCheck, X, Star } from 'lucide-react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
+import {
+  normalizeVenueId,
+  fetchMergedVenues,
+  fetchVenueItems,
+  syncReservationToSupabase,
+} from '@/lib/camernightsSync';
 
 function buildUniquePassCode({ bookingId, guestName, tableName, date, time }) {
   const cleanName = (guestName || 'VIPGUEST')
@@ -22,11 +28,12 @@ function buildUniquePassCode({ bookingId, guestName, tableName, date, time }) {
 function VenueDetailContent() {
   const params = useParams();
   const router = useRouter();
-  const venueId = String(params?.id || '1');
+  const rawVenueId = String(params?.id || '1');
+  const venueId = normalizeVenueId(rawVenueId);
 
   const [lang, setLang] = useState('EN');
   const [venue, setVenue] = useState(null);
-  const [activeTab, setActiveTab] = useState('menu'); // 'menu', 'services', 'gallery', 'staff', 'events'
+  const [activeTab, setActiveTab] = useState('menu');
 
   const [tables, setTables] = useState([]);
   const [drinks, setDrinks] = useState([]);
@@ -55,22 +62,24 @@ function VenueDetailContent() {
     return () => window.removeEventListener('storage', handleStorageChange);
   }, [venueId]);
 
-  const loadVenueData = () => {
-    const savedVenues = localStorage.getItem('camernights_registered_venues');
-    let foundVenue = null;
-    if (savedVenues) {
-      const parsed = JSON.parse(savedVenues);
-      foundVenue = parsed.find((v) => String(v.id) === venueId);
-    }
+  const loadVenueData = async () => {
+    const savedVenues = JSON.parse(localStorage.getItem('camernights_registered_venues') || '[]');
+    const mergedVenues = await fetchMergedVenues(savedVenues);
+
+    let foundVenue =
+      mergedVenues.find(
+        (v) =>
+          normalizeVenueId(v.id, v.name) === venueId ||
+          String(v.id) === rawVenueId
+      ) || null;
 
     const savedAdmin = localStorage.getItem('camernights_admin_profile');
     let adminProfilePic = '';
     if (savedAdmin) {
       const admin = JSON.parse(savedAdmin);
+      const adminScope = normalizeVenueId(admin.venueId || admin.id, admin.venueName);
       const matchesAdmin =
-        venueId === '1' ||
-        String(admin.venueId) === venueId ||
-        String(admin.id) === venueId ||
+        adminScope === venueId ||
         (foundVenue && admin.venueName && foundVenue.name?.toLowerCase() === admin.venueName.toLowerCase());
 
       if (matchesAdmin) {
@@ -78,7 +87,7 @@ function VenueDetailContent() {
         if (!foundVenue) foundVenue = {};
         if (admin.venueName) foundVenue.name = admin.venueName;
         if (admin.venueCity || admin.city) {
-          foundVenue.location = `${admin.venueCity || admin.city} Centre, Cameroon`;
+          foundVenue.location = `${admin.venueCity || admin.city} Centre, ${admin.venueCity || admin.city}`;
         }
       }
     }
@@ -93,36 +102,76 @@ function VenueDetailContent() {
       };
     }
 
-    foundVenue.image =
-      adminProfilePic ||
-      foundVenue.image ||
-      'https://images.unsplash.com/photo-1566737236500-c8ac43014a67?auto=format&fit=crop&q=80&w=1000';
+    foundVenue = {
+      ...foundVenue,
+      id: venueId,
+      image:
+        adminProfilePic ||
+        foundVenue.image ||
+        'https://images.unsplash.com/photo-1566737236500-c8ac43014a67?auto=format&fit=crop&q=80&w=1000',
+    };
     setVenue(foundVenue);
 
-    // Venue-specific tables only (no cross-venue fallback)
-    const savedTables = JSON.parse(localStorage.getItem(`camernights_tables_${venueId}`) || '[]');
-    setTables(savedTables);
-
-    // Venue-specific drinks, services, gallery, staff, and events
+    const localTables = JSON.parse(localStorage.getItem(`camernights_tables_${venueId}`) || '[]');
     const drinksRaw =
       venueId === '1'
         ? localStorage.getItem('camernights_chateau_drinks') || localStorage.getItem(`camernights_drinks_${venueId}`) || '[]'
         : localStorage.getItem(`camernights_drinks_${venueId}`) || '[]';
-    setDrinks(JSON.parse(drinksRaw));
-
     const servicesRaw =
       venueId === '1'
         ? localStorage.getItem('camernights_chateau_services') ||
           localStorage.getItem(`camernights_services_${venueId}`) ||
           '[]'
         : localStorage.getItem(`camernights_services_${venueId}`) || '[]';
-    setServices(JSON.parse(servicesRaw));
+    const localDrinks = JSON.parse(drinksRaw);
+    const localServices = JSON.parse(servicesRaw);
+    const localGallery = JSON.parse(localStorage.getItem(`camernights_gallery_${venueId}`) || '[]');
+    const localStaff = JSON.parse(localStorage.getItem(`camernights_staff_${venueId}`) || '[]');
+    const localEvents = JSON.parse(localStorage.getItem(`camernights_events_${venueId}`) || '[]');
+    const localReviews = JSON.parse(localStorage.getItem(`camernights_reviews_${venueId}`) || '[]');
 
-    const savedGallery = localStorage.getItem(`camernights_gallery_${venueId}`) || '[]';
-    setGallery(JSON.parse(savedGallery));
+    setTables(localTables);
+    setDrinks(localDrinks);
+    setServices(localServices);
+    setGallery(localGallery);
+    setEvents(localEvents);
+    setReviews(localReviews);
+    setStaff(
+      localStaff.map((s) => ({
+        ...s,
+        photo:
+          s.photo ||
+          s.photoUrl ||
+          s.image ||
+          'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&q=80&w=400',
+      }))
+    );
 
-    const rawStaff = JSON.parse(localStorage.getItem(`camernights_staff_${venueId}`) || '[]');
-    const normalizedStaff = rawStaff.map((s) => ({
+    const [
+      syncedTables,
+      syncedDrinks,
+      syncedServices,
+      syncedGallery,
+      syncedStaff,
+      syncedEvents,
+    ] = await Promise.all([
+      fetchVenueItems(venueId, 'tables', localTables),
+      fetchVenueItems(venueId, 'drinks', localDrinks),
+      fetchVenueItems(venueId, 'services', localServices),
+      fetchVenueItems(venueId, 'gallery', localGallery),
+      fetchVenueItems(venueId, 'staff', localStaff),
+      fetchVenueItems(venueId, 'events', localEvents),
+    ]);
+
+    setTables(syncedTables);
+    localStorage.setItem(`camernights_tables_${venueId}`, JSON.stringify(syncedTables));
+
+    setDrinks(syncedDrinks);
+    setServices(syncedServices);
+    setGallery(syncedGallery);
+    localStorage.setItem(`camernights_gallery_${venueId}`, JSON.stringify(syncedGallery));
+
+    const normalizedStaff = syncedStaff.map((s) => ({
       ...s,
       photo:
         s.photo ||
@@ -131,12 +180,10 @@ function VenueDetailContent() {
         'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&q=80&w=400',
     }));
     setStaff(normalizedStaff);
+    localStorage.setItem(`camernights_staff_${venueId}`, JSON.stringify(normalizedStaff));
 
-    const savedEvents = localStorage.getItem(`camernights_events_${venueId}`) || '[]';
-    setEvents(JSON.parse(savedEvents));
-
-    const savedReviews = JSON.parse(localStorage.getItem(`camernights_reviews_${venueId}`) || '[]');
-    setReviews(savedReviews);
+    setEvents(syncedEvents);
+    localStorage.setItem(`camernights_events_${venueId}`, JSON.stringify(syncedEvents));
   };
 
   const handleOpenBooking = (tableName, tablePrice) => {
@@ -154,7 +201,7 @@ function VenueDetailContent() {
     setIsModalOpen(true);
   };
 
-  const handleConfirmReservation = (e) => {
+  const handleConfirmReservation = async (e) => {
     e.preventDefault();
     const userProfile = JSON.parse(localStorage.getItem('camernights_user_profile') || '{}');
     const guestName = userProfile.fullName || userProfile.name || 'VIP Partygoer';
@@ -173,6 +220,7 @@ function VenueDetailContent() {
     const newBooking = {
       id: bookingId,
       passCode,
+      userId: userProfile.id || null,
       userEmail,
       userName: guestName,
       venueId,
@@ -201,6 +249,8 @@ function VenueDetailContent() {
       const fallbackUserBookings = JSON.parse(localStorage.getItem('camernights_user_bookings') || '[]');
       localStorage.setItem('camernights_user_bookings', JSON.stringify([newBooking, ...fallbackUserBookings]));
     }
+
+    await syncReservationToSupabase(newBooking);
 
     window.dispatchEvent(new Event('camernights_new_booking'));
     window.dispatchEvent(new Event('storage'));

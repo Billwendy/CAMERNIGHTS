@@ -22,17 +22,18 @@ import {
   Table2,
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
-import { fetchMergedReservations, syncReservationToSupabase, syncVenueToSupabase } from '@/lib/camernightsSync';
+import {
+  normalizeVenueId,
+  fetchMergedReservations,
+  syncReservationToSupabase,
+  syncVenueToSupabase,
+  fetchVenueItems,
+  syncVenueItemsToSupabase,
+} from '@/lib/camernightsSync';
 
 function getVenueScopeId(admin) {
   if (!admin) return '1';
-  if (admin.venueId) return String(admin.venueId);
-  if (admin.id && String(admin.id) !== '1') return String(admin.id);
-  const nameKey = (admin.venueName || '').trim().toLowerCase();
-  if (!nameKey || nameKey === 'le chateau club' || nameKey === 'chateau vip') {
-    return '1';
-  }
-  return nameKey.replace(/[^a-z0-9]+/g, '-');
+  return normalizeVenueId(admin.venueId || admin.id, admin.venueName);
 }
 
 export default function AdminPage() {
@@ -88,7 +89,6 @@ export default function AdminPage() {
   // Club Profile Picture Sync Update
   const [clubProfileImage, setClubProfileImage] = useState('');
 
-  // Image Compressor Helper to Prevent LocalStorage Quota Exceeded Errors
   const compressImage = (file, callback, maxWidth = 300, maxHeight = 300) => {
     const reader = new FileReader();
     reader.onload = (event) => {
@@ -147,7 +147,7 @@ export default function AdminPage() {
   const isBookingForCurrentVenue = (booking, admin, scopeId) => {
     if (!booking) return false;
     if (booking.venueId !== undefined && booking.venueId !== null) {
-      return String(booking.venueId) === String(scopeId);
+      return normalizeVenueId(booking.venueId, booking.venueName) === String(scopeId);
     }
     const bookingVenue = (booking.venueName || '').trim().toLowerCase();
     const adminVenue = (admin?.venueName || '').trim().toLowerCase();
@@ -169,19 +169,65 @@ export default function AdminPage() {
       scopeId === '1' && localStorage.getItem('camernights_chateau_drinks')
         ? 'camernights_chateau_drinks'
         : `camernights_drinks_${scopeId}`;
-    setVenueDrinks(JSON.parse(localStorage.getItem(drinksKey) || '[]'));
-
     const servicesKey =
       scopeId === '1' && localStorage.getItem('camernights_chateau_services')
         ? 'camernights_chateau_services'
         : `camernights_services_${scopeId}`;
-    setVenueServices(JSON.parse(localStorage.getItem(servicesKey) || '[]'));
 
-    setVenueTables(JSON.parse(localStorage.getItem(`camernights_tables_${scopeId}`) || '[]'));
-    setVenueGallery(JSON.parse(localStorage.getItem(`camernights_gallery_${scopeId}`) || '[]'));
-    setVenueStaff(JSON.parse(localStorage.getItem(`camernights_staff_${scopeId}`) || '[]'));
-    setVenueEvents(JSON.parse(localStorage.getItem(`camernights_events_${scopeId}`) || '[]'));
-    setFloorTables(JSON.parse(localStorage.getItem(`camernights_floortables_${scopeId}`) || '[]'));
+    const localTables = JSON.parse(localStorage.getItem(`camernights_tables_${scopeId}`) || '[]');
+    const localDrinks = JSON.parse(localStorage.getItem(drinksKey) || '[]');
+    const localServices = JSON.parse(localStorage.getItem(servicesKey) || '[]');
+    const localGallery = JSON.parse(localStorage.getItem(`camernights_gallery_${scopeId}`) || '[]');
+    const localStaff = JSON.parse(localStorage.getItem(`camernights_staff_${scopeId}`) || '[]');
+    const localEvents = JSON.parse(localStorage.getItem(`camernights_events_${scopeId}`) || '[]');
+    const localFloor = JSON.parse(localStorage.getItem(`camernights_floortables_${scopeId}`) || '[]');
+
+    setVenueTables(localTables);
+    setVenueDrinks(localDrinks);
+    setVenueServices(localServices);
+    setVenueGallery(localGallery);
+    setVenueStaff(localStaff);
+    setVenueEvents(localEvents);
+    setFloorTables(localFloor);
+
+    const [
+      syncedTables,
+      syncedDrinks,
+      syncedServices,
+      syncedGallery,
+      syncedStaff,
+      syncedEvents,
+      syncedFloor,
+    ] = await Promise.all([
+      fetchVenueItems(scopeId, 'tables', localTables),
+      fetchVenueItems(scopeId, 'drinks', localDrinks),
+      fetchVenueItems(scopeId, 'services', localServices),
+      fetchVenueItems(scopeId, 'gallery', localGallery),
+      fetchVenueItems(scopeId, 'staff', localStaff),
+      fetchVenueItems(scopeId, 'events', localEvents),
+      fetchVenueItems(scopeId, 'floortables', localFloor),
+    ]);
+
+    setVenueTables(syncedTables);
+    localStorage.setItem(`camernights_tables_${scopeId}`, JSON.stringify(syncedTables));
+
+    setVenueDrinks(syncedDrinks);
+    localStorage.setItem(drinksKey, JSON.stringify(syncedDrinks));
+
+    setVenueServices(syncedServices);
+    localStorage.setItem(servicesKey, JSON.stringify(syncedServices));
+
+    setVenueGallery(syncedGallery);
+    localStorage.setItem(`camernights_gallery_${scopeId}`, JSON.stringify(syncedGallery));
+
+    setVenueStaff(syncedStaff);
+    localStorage.setItem(`camernights_staff_${scopeId}`, JSON.stringify(syncedStaff));
+
+    setVenueEvents(syncedEvents);
+    localStorage.setItem(`camernights_events_${scopeId}`, JSON.stringify(syncedEvents));
+
+    setFloorTables(syncedFloor);
+    localStorage.setItem(`camernights_floortables_${scopeId}`, JSON.stringify(syncedFloor));
   };
 
   const handleBackNavigation = () => {
@@ -309,15 +355,16 @@ export default function AdminPage() {
     setScanCodeInput('');
   };
 
-  const toggleTableStatus = (tableId) => {
+  const toggleTableStatus = async (tableId) => {
     const updated = floorTables.map((t) =>
       t.id === tableId ? { ...t, status: t.status === 'Available' ? 'Reserved' : 'Available' } : t
     );
     setFloorTables(updated);
     localStorage.setItem(`camernights_floortables_${venueScopeId}`, JSON.stringify(updated));
+    await syncVenueItemsToSupabase(venueScopeId, 'floortables', updated, adminProfile?.venueName);
   };
 
-  const handleAddTable = (e) => {
+  const handleAddTable = async (e) => {
     e.preventDefault();
     if (!tableName.trim() || !tablePrice.trim()) return;
     const newTable = {
@@ -330,6 +377,7 @@ export default function AdminPage() {
     const updated = [...venueTables, newTable];
     setVenueTables(updated);
     localStorage.setItem(`camernights_tables_${venueScopeId}`, JSON.stringify(updated));
+    await syncVenueItemsToSupabase(venueScopeId, 'tables', updated, adminProfile?.venueName);
 
     const updatedFloor = [
       ...floorTables,
@@ -343,6 +391,7 @@ export default function AdminPage() {
     ];
     setFloorTables(updatedFloor);
     localStorage.setItem(`camernights_floortables_${venueScopeId}`, JSON.stringify(updatedFloor));
+    await syncVenueItemsToSupabase(venueScopeId, 'floortables', updatedFloor, adminProfile?.venueName);
 
     setTableName('');
     setTablePrice('');
@@ -350,14 +399,16 @@ export default function AdminPage() {
     alert(lang === 'EN' ? 'VIP table added for this venue!' : 'Table VIP ajoutée pour ce lieu !');
   };
 
-  const handleDeleteTable = (id) => {
+  const handleDeleteTable = async (id) => {
     const updated = venueTables.filter((tbl) => tbl.id !== id);
     setVenueTables(updated);
     localStorage.setItem(`camernights_tables_${venueScopeId}`, JSON.stringify(updated));
+    await syncVenueItemsToSupabase(venueScopeId, 'tables', updated, adminProfile?.venueName);
 
     const updatedFloor = floorTables.filter((tbl) => tbl.id !== id);
     setFloorTables(updatedFloor);
     localStorage.setItem(`camernights_floortables_${venueScopeId}`, JSON.stringify(updatedFloor));
+    await syncVenueItemsToSupabase(venueScopeId, 'floortables', updatedFloor, adminProfile?.venueName);
   };
 
   const handleUpdateClubImage = async (e) => {
@@ -377,13 +428,17 @@ export default function AdminPage() {
     const savedVenues = JSON.parse(localStorage.getItem('camernights_registered_venues') || '[]');
     const venueIndex = savedVenues.findIndex(
       (v) =>
-        String(v.id) === String(venueScopeId) ||
+        normalizeVenueId(v.id, v.name) === String(venueScopeId) ||
         (adminProfile.venueName && v.name?.toLowerCase() === adminProfile.venueName.toLowerCase())
     );
 
     let syncedCard = null;
     if (venueIndex >= 0) {
-      savedVenues[venueIndex].image = clubProfileImage;
+      savedVenues[venueIndex] = {
+        ...savedVenues[venueIndex],
+        id: venueScopeId,
+        image: clubProfileImage,
+      };
       syncedCard = savedVenues[venueIndex];
       localStorage.setItem('camernights_registered_venues', JSON.stringify(savedVenues));
     } else {
@@ -425,7 +480,7 @@ export default function AdminPage() {
       ? 'camernights_chateau_services'
       : `camernights_services_${venueScopeId}`;
 
-  const handleAddDrink = (e) => {
+  const handleAddDrink = async (e) => {
     e.preventDefault();
     if (!drinkName || !drinkPrice) return;
     const newDrink = {
@@ -440,6 +495,7 @@ export default function AdminPage() {
     const updated = [newDrink, ...venueDrinks];
     setVenueDrinks(updated);
     localStorage.setItem(getDrinksStorageKey(), JSON.stringify(updated));
+    await syncVenueItemsToSupabase(venueScopeId, 'drinks', updated, adminProfile?.venueName);
     setDrinkName('');
     setDrinkPrice('');
     setDrinkDesc('');
@@ -447,13 +503,14 @@ export default function AdminPage() {
     alert(lang === 'EN' ? 'Bottle added successfully!' : 'Bouteille ajoutée avec succès !');
   };
 
-  const handleDeleteDrink = (id) => {
+  const handleDeleteDrink = async (id) => {
     const updated = venueDrinks.filter((d) => d.id !== id);
     setVenueDrinks(updated);
     localStorage.setItem(getDrinksStorageKey(), JSON.stringify(updated));
+    await syncVenueItemsToSupabase(venueScopeId, 'drinks', updated, adminProfile?.venueName);
   };
 
-  const handleAddService = (e) => {
+  const handleAddService = async (e) => {
     e.preventDefault();
     if (!serviceName || !servicePrice) return;
     const newService = {
@@ -465,6 +522,7 @@ export default function AdminPage() {
     const updated = [newService, ...venueServices];
     setVenueServices(updated);
     localStorage.setItem(getServicesStorageKey(), JSON.stringify(updated));
+    await syncVenueItemsToSupabase(venueScopeId, 'services', updated, adminProfile?.venueName);
     setServiceName('');
     setServicePrice('');
     setServiceDesc('');
@@ -484,13 +542,14 @@ export default function AdminPage() {
     );
   };
 
-  const handleSaveGalleryPhoto = (e) => {
+  const handleSaveGalleryPhoto = async (e) => {
     e.preventDefault();
     if (!galleryFile) return;
     const newPhoto = { id: Date.now(), url: galleryFile, caption: galleryCaption || 'VIP Moment' };
     const updated = [newPhoto, ...venueGallery];
     setVenueGallery(updated);
     localStorage.setItem(`camernights_gallery_${venueScopeId}`, JSON.stringify(updated));
+    await syncVenueItemsToSupabase(venueScopeId, 'gallery', updated, adminProfile?.venueName);
     setGalleryFile(null);
     setGalleryCaption('');
     alert(
@@ -500,38 +559,42 @@ export default function AdminPage() {
     );
   };
 
-  const handleDeleteGallery = (id) => {
+  const handleDeleteGallery = async (id) => {
     const updated = venueGallery.filter((p) => p.id !== id);
     setVenueGallery(updated);
     localStorage.setItem(`camernights_gallery_${venueScopeId}`, JSON.stringify(updated));
+    await syncVenueItemsToSupabase(venueScopeId, 'gallery', updated, adminProfile?.venueName);
   };
 
-  const handleAddStaff = (e) => {
+  const handleAddStaff = async (e) => {
     e.preventDefault();
     if (!staffName || !staffPhoto) return;
     const newStaff = { id: Date.now(), name: staffName, role: staffRole || 'VIP Host', photo: staffPhoto };
     const updated = [newStaff, ...venueStaff];
     setVenueStaff(updated);
     localStorage.setItem(`camernights_staff_${venueScopeId}`, JSON.stringify(updated));
+    await syncVenueItemsToSupabase(venueScopeId, 'staff', updated, adminProfile?.venueName);
     setStaffName('');
     setStaffRole('');
     setStaffPhoto('');
     alert(lang === 'EN' ? 'Staff member added successfully!' : 'Membre du personnel ajouté avec succès !');
   };
 
-  const handleDeleteStaff = (id) => {
+  const handleDeleteStaff = async (id) => {
     const updated = venueStaff.filter((s) => s.id !== id);
     setVenueStaff(updated);
     localStorage.setItem(`camernights_staff_${venueScopeId}`, JSON.stringify(updated));
+    await syncVenueItemsToSupabase(venueScopeId, 'staff', updated, adminProfile?.venueName);
   };
 
-  const handleAddEvent = (e) => {
+  const handleAddEvent = async (e) => {
     e.preventDefault();
     if (!eventTitle || !eventDate) return;
     const newEvent = { id: Date.now(), title: eventTitle, date: eventDate, dj: eventDj, price: eventPrice };
     const updated = [newEvent, ...venueEvents];
     setVenueEvents(updated);
     localStorage.setItem(`camernights_events_${venueScopeId}`, JSON.stringify(updated));
+    await syncVenueItemsToSupabase(venueScopeId, 'events', updated, adminProfile?.venueName);
     setEventTitle('');
     setEventDate('');
     setEventDj('');
@@ -543,10 +606,11 @@ export default function AdminPage() {
     );
   };
 
-  const handleDeleteEvent = (id) => {
+  const handleDeleteEvent = async (id) => {
     const updated = venueEvents.filter((ev) => ev.id !== id);
     setVenueEvents(updated);
     localStorage.setItem(`camernights_events_${venueScopeId}`, JSON.stringify(updated));
+    await syncVenueItemsToSupabase(venueScopeId, 'events', updated, adminProfile?.venueName);
   };
 
   if (!adminProfile) return null;
